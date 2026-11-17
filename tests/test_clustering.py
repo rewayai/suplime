@@ -1,0 +1,232 @@
+"""CPU tests of the soft same-window cannot-link clustering: synthetic embeddings, no checkpoints."""
+
+import numpy as np
+import pytest
+from pyannote.audio.pipelines.clustering import AgglomerativeClustering
+from pyannote.core import SlidingWindow, SlidingWindowFeature
+
+from suplime.clustering import SoftCannotLinkClustering
+
+F = 1000  # segmentation frames per 10 s window
+FRAMES = SlidingWindow(start=0.0, duration=0.01, step=0.01)  # 10 ms per frame
+PARAMS = {"method": "centroid", "min_cluster_size": 1, "threshold": 0.75}
+
+
+def _unit(angle_deg):
+    a = np.deg2rad(angle_deg)
+    return np.array([np.cos(a), np.sin(a)])
+
+
+def _angle_for_distance(d):
+    """Angle (degrees) between two unit vectors at Euclidean distance d."""
+    return np.rad2deg(2 * np.arcsin(d / 2))
+
+
+def _segmentations(activity, n_slots):
+    """activity[c][s] = (first_frame, last_frame) of slot s in window c, or None."""
+    seg = np.zeros((len(activity), F, n_slots))
+    for c, window in enumerate(activity):
+        for s, span in enumerate(window):
+            if span is not None:
+                seg[c, span[0] : span[1], s] = 1.0
+    return SlidingWindowFeature(seg, SlidingWindow(start=0.0, duration=10.0, step=1.0))
+
+
+def _cluster(embeddings, activity, penalty=0.2, num_clusters=None, **params):
+    clustering = SoftCannotLinkClustering(penalty=penalty)
+    clustering.instantiate({**PARAMS, **params})
+    segmentations = _segmentations(activity, embeddings.shape[1])
+    return clustering(
+        embeddings, segmentations=segmentations, frames=FRAMES, num_clusters=num_clusters
+    )
+
+
+def _two_speaker_windows(distance, overlap_frames, n=6):
+    """n windows with the same two speakers, talking together for overlap_frames."""
+    emb = np.tile(np.stack([_unit(0), _unit(_angle_for_distance(distance))]), (n, 1, 1))
+    first = 500 + overlap_frames // 2
+    return emb, [[(0, first), (first - overlap_frames, F)]] * n
+
+
+def _n_speakers(hard):
+    return len(np.unique(hard[hard >= 0]))
+
+
+@pytest.mark.parametrize(
+    "distance, overlap_frames, expected", [(0.60, 100, 2), (0.50, 100, 1), (0.60, 0, 1)]
+)
+def test_penalty_blocks_a_merge_only_when_the_evidence_is_weak(distance, overlap_frames, expected):
+    # cost = distance + 0.2 when conflicting: 0.8 > 0.75 (no merge), 0.7 <= 0.75 (merge)
+    emb, activity = _two_speaker_windows(distance, overlap_frames)
+    assert _n_speakers(_cluster(emb, activity)[0]) == expected
+
+
+@pytest.mark.parametrize("overlap_frames, expected", [(9, 1), (10, 2)])
+def test_overlap_cutoff_is_0_1_seconds(overlap_frames, expected):
+    emb, activity = _two_speaker_windows(0.60, overlap_frames)
+    assert _n_speakers(_cluster(emb, activity)[0]) == expected
+
+
+def test_conflict_survives_a_merge():
+    # A and B talk together (distance 0.6, cost 0.8 > threshold). C is exactly on A and never talks
+    # with B: after A and C merge, B must still pay the penalty to join them.
+    a, b = _unit(0), _unit(_angle_for_distance(0.6))
+    emb = np.full((8, 2, 2), np.nan)
+    activity = [[None, None] for _ in range(8)]
+    for c in range(4):
+        emb[c] = np.stack([a, b])
+        activity[c] = [(0, 600), (500, F)]
+    for c in range(4, 8):
+        emb[c, 0], activity[c][0] = a, (0, F)
+    hard, _, _ = _cluster(emb, activity)
+    assert _n_speakers(hard) == 2
+    assert hard[0, 0] == hard[4, 0] != hard[0, 1]
+
+
+@pytest.mark.parametrize("penalty, joint", [(0.2, True), (0.05, False)])
+def test_window_assignment_is_joint_and_soft(penalty, joint):
+    # clusters X (0 deg) and Y (90 deg) from single-slot windows; one window has two fully
+    # overlapping slots at 0 and 40 deg. Both are closest to X, but giving the second one to Y
+    # costs only 0.123 in similarity: worth it for a 0.2 penalty, not for 0.05.
+    emb = np.full((9, 2, 2), np.nan)
+    activity = [[None, None] for _ in range(9)]
+    for c in range(8):
+        emb[c, 0], activity[c][0] = _unit(0 if c < 4 else 90), (0, F)
+    emb[8] = np.stack([_unit(0), _unit(40)])
+    activity[8] = [(0, F), (0, F)]
+    hard, _, _ = _cluster(emb, activity, penalty=penalty)
+    assert hard[8, 0] == hard[0, 0]
+    assert (hard[8, 1] == hard[4, 0]) == joint
+
+
+def test_zero_penalty_is_pyannote_agglomerative_clustering():
+    rng = np.random.default_rng(0)
+    centers = rng.normal(size=(3, 16))
+    emb = centers[rng.integers(0, 3, size=(40, 3))] + 0.35 * rng.normal(size=(40, 3, 16))
+    emb /= np.linalg.norm(emb, axis=-1, keepdims=True)
+    # every slot has 300 frames to itself, plus a random shared stretch
+    seg = np.zeros((40, F, 3))
+    for s in range(3):
+        seg[:, 300 * s : 300 * (s + 1), s] = 1.0
+    seg[:, 900:, :] = rng.integers(0, 2, size=(40, 100, 3))
+    segmentations = SlidingWindowFeature(seg, SlidingWindow(start=0.0, duration=10.0, step=1.0))
+
+    ours = SoftCannotLinkClustering(penalty=0.0)
+    stock = AgglomerativeClustering()
+    for clustering in (ours, stock):
+        clustering.instantiate({**PARAMS, "threshold": 0.9})
+    a, _, _ = ours(emb.copy(), segmentations=segmentations, frames=FRAMES)
+    b, _, _ = stock(emb.copy(), segmentations=segmentations)
+    assert len(np.unique(b)) > 1
+    np.testing.assert_array_equal(a[:, :, None] == a[:, None, :], b[:, :, None] == b[:, None, :])
+
+
+@pytest.mark.parametrize("num_clusters", [1, 2])
+def test_speaker_count_is_respected(num_clusters):
+    emb, activity = _two_speaker_windows(0.60, overlap_frames=100)
+    hard, _, centroids = _cluster(emb, activity, threshold=0.3, num_clusters=num_clusters)
+    assert _n_speakers(hard) == num_clusters == len(centroids)
+
+
+def test_unused_slots_stay_unassigned():
+    emb, activity = _two_speaker_windows(0.60, overlap_frames=100)
+    emb = np.concatenate([emb, np.full((1, 2, 2), np.nan)])
+    hard, soft, _ = _cluster(emb, activity + [[None, None]])
+    assert (hard[-1] == -2).all() and np.isnan(soft[-1]).all()
+
+
+def test_only_centroid_linkage_is_supported():
+    emb, activity = _two_speaker_windows(0.60, overlap_frames=100)
+    with pytest.raises(ValueError, match="centroid"):
+        _cluster(emb, activity, method="average")
+
+
+# ---- pipeline wiring (random-init segmentation model, stubbed embedding: no checkpoints) ----
+class _StubEmbedding:
+    sample_rate = 16000
+    metric = "cosine"
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+
+def _pipeline(monkeypatch, **kwargs):
+    import torchaudio
+    from pyannote.audio.core.task import Problem, Resolution, Specifications
+
+    from suplime import SuplimeDiarization, pipeline
+    from suplime.models import SuplimeSegmentation
+
+    model = SuplimeSegmentation(wav2vec=dict(torchaudio.pipelines.WAVLM_BASE_PLUS._params))
+    model.specifications = Specifications(
+        problem=Problem.MONO_LABEL_CLASSIFICATION,
+        resolution=Resolution.FRAME,
+        duration=10.0,
+        classes=["speaker#1", "speaker#2", "speaker#3", "speaker#4"],
+        powerset_max_classes=2,
+        permutation_invariant=True,
+    )
+    model.build()
+    monkeypatch.setattr(pipeline, "PretrainedSpeakerEmbedding", _StubEmbedding)
+    return SuplimeDiarization(segmentation=model, embedding="stub", **kwargs)
+
+
+def test_pipeline_flag_selects_soft_clustering_and_default_is_untouched(monkeypatch):
+    assert type(_pipeline(monkeypatch).clustering) is AgglomerativeClustering
+
+    pipeline = _pipeline(monkeypatch, soft_cannot_link=True, cannot_link_penalty=0.3)
+    assert isinstance(pipeline.clustering, SoftCannotLinkClustering)
+    assert pipeline.clustering.penalty == 0.3 and pipeline.clustering.min_overlap == 0.1
+    pipeline.instantiate(pipeline.default_parameters())
+    assert pipeline.parameters(instantiated=True)["clustering"] == {
+        "method": "centroid",
+        "min_cluster_size": 12,
+        "threshold": 0.72,
+    }
+
+
+def test_pipeline_flag_is_refused_for_other_clusterings():
+    from suplime import SuplimeDiarization
+
+    with pytest.raises(ValueError, match="AgglomerativeClustering"):
+        SuplimeDiarization(clustering="KMeansClustering", soft_cannot_link=True)
+
+
+def _naive_merge_history(x, forb, penalty, threshold):
+    """Reference: greedy centroid linkage that recomputes every centroid distance from scratch at each step."""
+    members = {i: [i] for i in range(len(x))}
+    history = []
+    while len(members) > 1:
+        ids = list(members)
+        best = None
+        for p, a in enumerate(ids):
+            for b in ids[p + 1 :]:
+                cost = np.linalg.norm(x[members[a]].mean(0) - x[members[b]].mean(0))
+                cost += penalty * forb[np.ix_(members[a], members[b])].any()
+                if best is None or cost < best[0] - 1e-12:
+                    best = (cost, a, b)
+        cost, a, b = best
+        if cost > threshold:
+            break
+        members[a] += members.pop(b)
+        history.append((a, b))
+    return history
+
+
+@pytest.mark.parametrize("penalty", [0.0, 0.2, 0.6])
+def test_merger_matches_naive_centroid_linkage_with_penalty(penalty):
+    from suplime.clustering import _Merger
+
+    rng = np.random.default_rng(7)
+    centers = rng.normal(size=(4, 8))
+    x = centers[rng.integers(0, 4, 60)] + 0.25 * rng.normal(size=(60, 8))
+    x /= np.linalg.norm(x, axis=1, keepdims=True)
+    forb = np.zeros((60, 60), bool)
+    for i in range(0, 60, 2):  # pairs that are cannot-link, as for two slots of one window
+        forb[i, i + 1] = forb[i + 1, i] = True
+    merger = _Merger(x, forb, penalty)
+    merger.run(0.9)
+    got = [(a, b) for a, b, _ in merger.history]
+    want = _naive_merge_history(x, forb, penalty, 0.9)
+    assert got == want
+    assert len(got) > 10

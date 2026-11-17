@@ -87,6 +87,23 @@ Both repositories have the same layout, so every call above works with
 Set `SUPLIME_FP16=0` to run the WavLM backbone in fp32 (default: fp16 autocast
 on CUDA during inference — the published numbers were produced this way).
 
+### Optional inference mode
+
+It is off by default; the published numbers do not use it.
+
+**Soft same-window cannot-link penalty** (`soft_cannot_link=True`). Two speaker slots of one 10 s
+window that are predicted active together for at least `cannot_link_min_overlap` seconds (default 0.1)
+are different people. With this option, joining two embeddings across such a pair costs an extra
+`cannot_link_penalty` (default 0.2, in the units of `clustering.threshold`) when merging, when
+attaching small clusters and when assigning each window's slots. It is a cost, not a hard rule, so
+clear embedding evidence still wins. The best `threshold` can move; re-tune it.
+
+```python
+pipeline = SuplimeDiarization(soft_cannot_link=True)   # penalty 0.2, min overlap 0.1 s
+```
+
+Results with this option are in the [Results](#results) section.
+
 ## Results
 
 Diarization error rate (%), lower is better:
@@ -107,6 +124,27 @@ Diarization error rate (%), lower is better:
 | CHiME-6 | **48.11** | 48.98 | 48.39 † | — | 51.98 † |
 | DiPCo | **30.44** | 30.92 | 37.56 † | — | 34.38 † |
 | **macro average (12)** | **20.94** | 21.02 | 22.53 | — | 26.10 |
+
+**With the optional soft cannot-link penalty** (see [Optional inference mode](#optional-inference-mode)).
+SUPlime-L, `soft_cannot_link=True`, `clustering.threshold` 0.76 (chosen on the eight development corpora),
+`min_cluster_size` 12, same scoring as above; the SUPlime-L column is the table above:
+
+| Corpus (test) | SUPlime-L | SUPlime-L + penalty |
+|---|--:|--:|
+| AISHELL-4 | 11.21 | 10.76 |
+| AliMeeting (far, ch1) | 14.55 | 13.83 |
+| AMI (IHM, Mix-Headset) | 11.91 | 11.74 |
+| AMI (SDM) | 14.85 | 14.82 |
+| AVA-AVD | 36.83 | 36.68 |
+| MSDWild (few.val) | 17.48 | 16.91 |
+| RAMC | 11.10 | 11.19 |
+| VoxConverse (v0.3) | 8.93 | 8.60 |
+| **macro average (8)** | 15.86 | **15.57** |
+| NOTSOFAR-1 (80-session split) | 22.70 | 22.91 |
+| ICSI | 22.77 | 22.64 |
+| CHiME-6 | 48.98 | 45.92 |
+| DiPCo | 30.92 | 30.58 |
+| **macro average (12)** | 21.02 | **20.55** |
 
 SUPlime-L leads the 8-corpus benchmark at 15.86 macro DER — ahead of `precision-2`
 (16.06), the base model (16.21) and DiariZen-L-s80-v2 (17.38) — while across all 12 corpora

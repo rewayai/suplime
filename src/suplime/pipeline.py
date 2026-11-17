@@ -33,7 +33,7 @@
   so ``SuplimeDiarization()`` alone is the benchmarked system.
 
 Everything after construction (``apply``, embedding extraction, clustering,
-reconstruction) is inherited unchanged.
+reconstruction) is inherited unchanged, unless an opt-in mode below is enabled.
 """
 
 from pathlib import Path
@@ -45,6 +45,8 @@ from pyannote.audio.pipelines.speaker_diarization import SpeakerDiarization
 from pyannote.audio.pipelines.speaker_verification import PretrainedSpeakerEmbedding
 from pyannote.audio.pipelines.utils import PipelineModel, get_model
 from pyannote.pipeline.parameter import ParamDict, Uniform
+
+from .clustering import SoftCannotLinkClustering
 
 HF_REPO = "rewayai/suplime"
 
@@ -72,6 +74,14 @@ class SuplimeDiarization(SpeakerDiarization):
         Hugging Face token (only needed for private/gated repos).
     cache_dir : Path or str, optional
         Hugging Face cache directory.
+    soft_cannot_link : bool, optional
+        Opt-in. Slots of one window that are predicted active together for at least
+        ``cannot_link_min_overlap`` seconds pay ``cannot_link_penalty`` to share a cluster
+        (see ``suplime.clustering``). Off by default, which keeps the published behaviour.
+        Only for AgglomerativeClustering; the threshold may need re-tuning.
+    cannot_link_penalty, cannot_link_min_overlap : float, optional
+        Penalty (in the units of ``clustering.threshold``) and overlap cut-off in seconds.
+        Default to 0.2 and 0.1; only used when ``soft_cannot_link`` is set.
 
     Hyper-parameters (``instantiate``)
     ----------------------------------
@@ -91,6 +101,9 @@ class SuplimeDiarization(SpeakerDiarization):
         der_variant: Optional[dict] = None,
         token: Union[Text, None] = None,
         cache_dir: Union[Path, Text, None] = None,
+        soft_cannot_link: bool = False,
+        cannot_link_penalty: float = 0.2,
+        cannot_link_min_overlap: float = 0.1,
     ):
         # skip SpeakerDiarization.__init__ (it loads a PLDA unconditionally)
         super(SpeakerDiarization, self).__init__()
@@ -100,6 +113,9 @@ class SuplimeDiarization(SpeakerDiarization):
                 "SuplimeDiarization ships no PLDA, so VBxClustering is not available; "
                 "use AgglomerativeClustering (default), KMeansClustering or OracleClustering."
             )
+
+        if soft_cannot_link and clustering != "AgglomerativeClustering":
+            raise ValueError("soft_cannot_link is only available with AgglomerativeClustering")
 
         if segmentation is None:
             segmentation = {"checkpoint": HF_REPO, "subfolder": "segmentation"}
@@ -125,13 +141,13 @@ class SuplimeDiarization(SpeakerDiarization):
         self.der_variant = der_variant or {"collar": 0.0, "skip_overlap": False}
 
         segmentation_duration = model.specifications.duration
-        self._segmentation = Inference(
-            model,
+        segmentation_kwargs = dict(
             duration=segmentation_duration,
             step=self.segmentation_step * segmentation_duration,
             skip_aggregation=True,
             batch_size=segmentation_batch_size,
         )
+        self._segmentation = Inference(model, **segmentation_kwargs)
 
         if self._segmentation.model.specifications.powerset:
             self.segmentation = ParamDict(min_duration_off=Uniform(0.0, 1.0))
@@ -157,7 +173,12 @@ class SuplimeDiarization(SpeakerDiarization):
             raise ValueError(
                 f"clustering must be one of [{', '.join(list(Clustering.__members__))}]"
             )
-        self.clustering = Klustering.value(metric=metric)
+        if soft_cannot_link:
+            self.clustering = SoftCannotLinkClustering(
+                metric=metric, penalty=cannot_link_penalty, min_overlap=cannot_link_min_overlap
+            )
+        else:
+            self.clustering = Klustering.value(metric=metric)
 
         self._expects_num_speakers = self.clustering.expects_num_clusters
 
