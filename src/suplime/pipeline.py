@@ -47,6 +47,9 @@ from pyannote.audio.pipelines.utils import PipelineModel, get_model
 from pyannote.pipeline.parameter import ParamDict, Uniform
 
 from .clustering import SoftCannotLinkClustering
+from .fast_embeddings import MODES as FAST_EMBEDDING_MODES
+from .fast_embeddings import FastEmbedder
+from .models.embedding import WeSpeakerSimAMResNet34
 
 HF_REPO = "rewayai/suplime"
 
@@ -82,6 +85,15 @@ class SuplimeDiarization(SpeakerDiarization):
     cannot_link_penalty, cannot_link_min_overlap : float, optional
         Penalty (in the units of ``clustering.threshold``) and overlap cut-off in seconds.
         Default to 0.2 and 0.1; only used when ``soft_cannot_link`` is set.
+    fast_embeddings : {None, "fast-diar"}, optional
+        Opt-in speed-up of the embedding stage (see ``suplime.fast_embeddings``); needs the SimAM-ResNet
+        embedding model. ``"fast-diar"`` runs the heavy part of the embedding network once over the whole
+        recording and pools every speaker from that shared feature map: much faster, but approximate, so
+        the clustering threshold may need re-tuning, and the feature map grows with the recording (about
+        0.43 GiB of device memory per hour of audio). ``None`` (default) is the published behaviour.
+    fast_diar_window, fast_diar_step : float, optional
+        ``"fast-diar"`` only: length and stride in seconds of the windows the recording is cut into
+        (``fast_diar_step`` a multiple of 0.08). Default to 2.08 and 1.04.
 
     Hyper-parameters (``instantiate``)
     ----------------------------------
@@ -104,9 +116,17 @@ class SuplimeDiarization(SpeakerDiarization):
         soft_cannot_link: bool = False,
         cannot_link_penalty: float = 0.2,
         cannot_link_min_overlap: float = 0.1,
+        fast_embeddings: Optional[str] = None,
+        fast_diar_window: float = 2.08,
+        fast_diar_step: float = 1.04,
     ):
         # skip SpeakerDiarization.__init__ (it loads a PLDA unconditionally)
         super(SpeakerDiarization, self).__init__()
+
+        if fast_embeddings is not None and fast_embeddings not in FAST_EMBEDDING_MODES:
+            raise ValueError(f"fast_embeddings must be None or one of {FAST_EMBEDDING_MODES}, got {fast_embeddings!r}")
+        self.fast_embeddings = fast_embeddings
+        self._fast_embedder = None
 
         if clustering == "VBxClustering":
             raise ValueError(
@@ -181,6 +201,51 @@ class SuplimeDiarization(SpeakerDiarization):
             self.clustering = Klustering.value(metric=metric)
 
         self._expects_num_speakers = self.clustering.expects_num_clusters
+
+        if fast_embeddings is not None:
+            model = getattr(self._embedding, "model_", None)
+            if not isinstance(model, WeSpeakerSimAMResNet34):
+                raise ValueError("fast_embeddings needs the SimAM-ResNet34 embedding model of suplime")
+            self._fast_embedder = FastEmbedder(
+                model, mode=fast_embeddings, window_s=fast_diar_window, step_s=fast_diar_step
+            )
+
+    def get_embeddings(self, file, binary_segmentations, exclude_overlap=False, hook=None):
+        """Stock pyannote embeddings, or the faster ones when ``fast_embeddings`` is set."""
+        if self.fast_embeddings is None:
+            return super().get_embeddings(
+                file, binary_segmentations, exclude_overlap=exclude_overlap, hook=hook
+            )
+
+        # same re-use of the first trial's embeddings as pyannote's, for hyper-parameter optimisation
+        if self.training:
+            cache = file.get("training_cache/embeddings", dict())
+            if "embeddings" in cache and (
+                self._segmentation.model.specifications.powerset
+                or cache["segmentation.threshold"] == self.segmentation.threshold
+            ):
+                return cache["embeddings"]
+
+        if hook is not None:
+            hook("embeddings", None, total=1, completed=0)
+        embeddings = self._fast_embedder.embed(
+            file,
+            self._audio,
+            binary_segmentations.data,
+            binary_segmentations.sliding_window,
+            self._embedding.min_num_samples,
+            exclude_overlap=exclude_overlap,
+        )
+        if hook is not None:
+            hook("embeddings", embeddings, total=1, completed=1)
+
+        if self.training:
+            file["training_cache/embeddings"] = (
+                {"embeddings": embeddings}
+                if self._segmentation.model.specifications.powerset
+                else {"segmentation.threshold": self.segmentation.threshold, "embeddings": embeddings}
+            )
+        return embeddings
 
     def default_parameters(self):
         """Hyper-parameters the published benchmark numbers were produced with.
