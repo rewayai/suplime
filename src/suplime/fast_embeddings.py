@@ -29,14 +29,13 @@ less often and pools every speaker from the shared output with the model's own
 ``forward_embedding(x, weights=...)``. The attention softmax is multiplied by the weights and
 renormalised, so pooling a zero-padded batch equals pooling each selection alone.
 
-``SuplimeDiarization(fast_embeddings="fast-diar")`` runs one trunk pass over the whole recording, in windows
+``SuplimeDiarization(fast_embeddings="fast-embedd")`` runs one trunk pass over the whole recording, in windows
 of ``window_s`` seconds every ``step_s`` seconds (only the middle ``step_s`` of each window is kept, the
 rest is context), stitched into one feature map from which every (chunk, speaker) is pooled. Approximate:
 a frame's features come from its ~2 s neighbourhood, which can contain other speakers, and the fbank mean
-is taken per window instead of per 10 s crop. The clustering threshold may need re-tuning. The method is
-the one of the ``fast-diar`` project.
+is taken per window instead of per 10 s crop. The clustering threshold may need re-tuning.
 
-The feature map of ``"fast-diar"`` stays on the model's device in fp16: 5120 features x 12.5 frames per
+The feature map of ``"fast-embedd"`` stays on the model's device in fp16: 5120 features x 12.5 frames per
 second, about 0.43 GiB per hour of audio.
 """
 
@@ -45,14 +44,14 @@ import math
 import numpy as np
 import torch
 
-MODES = ("fast-diar",)
+MODES = ("fast-embedd",)
 SAMPLE_RATE = 16000
 FRAME_S = 0.08  # one trunk output frame per 80 ms (10 ms fbank shift x time stride 8)
-# Centre time of trunk output frame 0, as used by fast-diar. The model's own receptive-field
+# Centre time of trunk output frame 0, as used by fast-embedd. The model's own receptive-field
 # arithmetic puts it at 12 ms; the 35 ms difference is under half a frame and is kept as is so the
 # numbers measured for this mode stay valid.
 FRAME_T0 = 0.0475
-MIN_FRAMES = 2  # fewest trunk frames a (chunk, speaker) row is pooled from in fast-diar
+MIN_FRAMES = 2  # fewest trunk frames a (chunk, speaker) row is pooled from in fast-embedd
 
 
 def pooling_weights(seg: np.ndarray, min_num_frames: int, exclude_overlap: bool) -> np.ndarray:
@@ -77,7 +76,7 @@ class FastEmbedder:
     ----------
     model : WeSpeakerSimAMResNet34
         The loaded embedding model (``pipeline._embedding.model_``); it may be moved between devices later.
-    mode : {"fast-diar"}
+    mode : {"fast-embedd"}
     window_s, step_s : float
         Trunk window and stride in seconds. ``step_s`` should be a multiple of 80 ms
         (otherwise frames the windows do not cover copy their predecessor).
@@ -90,7 +89,7 @@ class FastEmbedder:
     def __init__(
         self,
         model,
-        mode: str = "fast-diar",
+        mode: str = "fast-embedd",
         window_s: float = 2.08,
         step_s: float = 1.04,
         trunk_batch: int = 32,
@@ -99,7 +98,7 @@ class FastEmbedder:
         if mode not in MODES:
             raise ValueError(f"fast_embeddings must be one of {MODES}, got {mode!r}")
         if not 0 < step_s <= window_s:
-            raise ValueError("fast-diar step must be in (0, window]")
+            raise ValueError("fast-embedd step must be in (0, window]")
         self.model, self.mode = model, mode
         self.window_s, self.step_s = window_s, step_s
         self.trunk_batch, self.pool_rows = trunk_batch, pool_rows
@@ -119,7 +118,7 @@ class FastEmbedder:
         )
         if not ok:
             raise ValueError(
-                "fast_embeddings='fast-diar' assumes 16 kHz audio, 25 ms fbank windows every 10 ms (snip_edges, global "
+                "fast_embeddings='fast-embedd' assumes 16 kHz audio, 25 ms fbank windows every 10 ms (snip_edges, global "
                 "centring) and 80 ms between embedding frames; this model differs."
             )
 
@@ -153,9 +152,9 @@ class FastEmbedder:
             math.ceil(seg.shape[1] * min_num_samples / (sw.duration * audio.sample_rate)) if exclude_overlap else -1
         )
         weights = pooling_weights(seg, min_num_frames, exclude_overlap)
-        return self._embed_fast_diar(file, audio, weights, sw)
+        return self._embed_fast_embedd(file, audio, weights, sw)
 
-    # --------------------------------------------------------- fast-diar mode
+    # --------------------------------------------------------- fast-embedd mode
     @torch.no_grad()
     def file_map(self, y: np.ndarray, sr: int = SAMPLE_RATE) -> tuple:
         """Stitched pre-pooling feature map of a recording: ((features, frames) fp16 tensor or None, n_valid_frames)."""
@@ -231,10 +230,10 @@ class FastEmbedder:
         x = fmap[:, ii].permute(1, 0, 2).float()  # (rows, features, lm)
         return self.model.resnet.forward_embedding(x, weights=ww)[1].float().cpu().numpy()
 
-    def _embed_fast_diar(self, file, audio, weights: np.ndarray, sw) -> np.ndarray:
+    def _embed_fast_embedd(self, file, audio, weights: np.ndarray, sw) -> np.ndarray:
         wav, sr = audio(file)
         if sr != SAMPLE_RATE:
-            raise ValueError(f"fast-diar embeddings need {SAMPLE_RATE} Hz audio, got {sr} Hz")
+            raise ValueError(f"fast-embedd embeddings need {SAMPLE_RATE} Hz audio, got {sr} Hz")
         y = np.ascontiguousarray(wav[0].numpy() if wav.dim() > 1 else wav.numpy(), dtype=np.float32)
         fmap, n_valid = self.file_map(y, sr)
         n_chunks, _, n_spk = weights.shape

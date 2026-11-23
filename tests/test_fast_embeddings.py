@@ -1,4 +1,4 @@
-"""Fast embeddings (``fast_embeddings="fast-diar"``). CPU only, randomly initialised model, no checkpoints."""
+"""Fast embeddings (``fast_embeddings="fast-embedd"``). CPU only, randomly initialised model, no checkpoints."""
 
 from types import SimpleNamespace
 
@@ -69,15 +69,15 @@ def test_pooling_weights_follow_pyannote_rule():
     assert pooling_weights(seg, 2, exclude_overlap=False).tolist() == seg.tolist()
 
 
-# ------------------------------------------------------------------------------------------ fast-diar mode
-def test_fast_diar_batched_pooling_matches_single(model, case):
+# ------------------------------------------------------------------------------------------ fast-embedd mode
+def test_fast_embedd_batched_pooling_matches_single(model, case):
     *_, y = case
-    assert FastEmbedder(model, "fast-diar", trunk_batch=4).check_pooling(y, SR) > 0.9999
+    assert FastEmbedder(model, "fast-embedd", trunk_batch=4).check_pooling(y, SR) > 0.9999
 
 
-def test_fast_diar_output(model, case):
+def test_fast_embedd_output(model, case):
     audio, file, sw, seg, _ = case
-    emb = FastEmbedder(model, "fast-diar", trunk_batch=4, pool_rows=4)
+    emb = FastEmbedder(model, "fast-embedd", trunk_batch=4, pool_rows=4)
     out = emb.embed(file, audio, seg, sw, 4000)
     assert out.shape == (5, 3, 256) and out.dtype == np.float32
     assert np.isnan(out[2, 1]).all()  # a silent slot has no embedding
@@ -91,46 +91,46 @@ def test_fast_diar_output(model, case):
     assert cos.mean() > 0.5
 
 
-def test_fast_diar_feature_map_covers_the_file(model, case):
+def test_fast_embedd_feature_map_covers_the_file(model, case):
     *_, y = case
-    fmap, n_valid = FastEmbedder(model, "fast-diar", trunk_batch=4).file_map(y, SR)
+    fmap, n_valid = FastEmbedder(model, "fast-embedd", trunk_batch=4).file_map(y, SR)
     assert n_valid == int(np.ceil(15 / 0.08))
     assert bool((fmap[:, :n_valid].float().abs().sum(0) > 0).all())  # every frame of the recording is filled
 
 
-def test_fast_diar_audio_shorter_than_one_window(model):
+def test_fast_embedd_audio_shorter_than_one_window(model):
     audio = Audio(sample_rate=SR, mono="downmix")
     file, _ = make_file(1.5)  # shorter than the 2.08 s trunk window and than one 5 s chunk
     sw = SlidingWindow(start=0.0, duration=5.0, step=2.5)
     seg = np.ones((1, 50, 2), np.float32)
     seg[0, :, 1] = 0
-    out = FastEmbedder(model, "fast-diar").embed(file, audio, seg, sw, 4000)
+    out = FastEmbedder(model, "fast-embedd").embed(file, audio, seg, sw, 4000)
     assert out.shape == (1, 2, 256)
     assert np.isfinite(out[0, 0]).all() and np.isnan(out[0, 1]).all()
 
 
-def test_fast_diar_without_chunks(model, case):
+def test_fast_embedd_without_chunks(model, case):
     audio, file, sw, _, _ = case
-    out = FastEmbedder(model, "fast-diar").embed(file, audio, np.zeros((0, 50, 3), np.float32), sw, 4000)
+    out = FastEmbedder(model, "fast-embedd").embed(file, audio, np.zeros((0, 50, 3), np.float32), sw, 4000)
     assert out.shape == (0, 3, 256)
 
 
-def test_fast_diar_without_speech(model, case):
+def test_fast_embedd_without_speech(model, case):
     audio, file, sw, _, _ = case
-    out = FastEmbedder(model, "fast-diar").embed(file, audio, np.zeros((5, 50, 3), np.float32), sw, 4000)
+    out = FastEmbedder(model, "fast-embedd").embed(file, audio, np.zeros((5, 50, 3), np.float32), sw, 4000)
     assert out.shape == (5, 3, 256) and np.isnan(out).all()
 
 
-def test_fast_diar_rejects_other_sample_rates(model, case):
+def test_fast_embedd_rejects_other_sample_rates(model, case):
     _, file, sw, seg, _ = case
     with pytest.raises(ValueError, match="16000"):
-        FastEmbedder(model, "fast-diar").embed(file, Audio(sample_rate=8000, mono="downmix"), seg, sw, 4000)
+        FastEmbedder(model, "fast-embedd").embed(file, Audio(sample_rate=8000, mono="downmix"), seg, sw, 4000)
 
 
-def test_fast_diar_rejects_other_fbank_geometry():
+def test_fast_embedd_rejects_other_fbank_geometry():
     other = WeSpeakerSimAMResNet34(frame_shift=20)
-    with pytest.raises(ValueError, match="fast-diar"):
-        FastEmbedder(other, "fast-diar")
+    with pytest.raises(ValueError, match="fast-embedd"):
+        FastEmbedder(other, "fast-embedd")
 
 
 def test_invalid_arguments(model):
@@ -139,7 +139,7 @@ def test_invalid_arguments(model):
     with pytest.raises(ValueError, match="fast_embeddings"):
         FastEmbedder(model, "nope")
     with pytest.raises(ValueError, match="step"):
-        FastEmbedder(model, "fast-diar", window_s=1.0, step_s=2.0)
+        FastEmbedder(model, "fast-embedd", window_s=1.0, step_s=2.0)
 
 
 # ------------------------------------------------------------------------------------------------ pipeline
@@ -171,7 +171,7 @@ def test_fast_pipeline_delegates_to_the_embedder(monkeypatch):
 
     seg = SimpleNamespace(data=np.zeros((2, 5, 3)), sliding_window="sw")
     hooks = []
-    out = bare_pipeline("fast-diar", Embedder()).get_embeddings(
+    out = bare_pipeline("fast-embedd", Embedder()).get_embeddings(
         "file", seg, exclude_overlap=True, hook=lambda *a, **k: hooks.append(k.get("completed"))
     )
     assert out == "fast"
@@ -212,12 +212,12 @@ def _pipeline(monkeypatch, embedding_model, **kwargs):
 
 def test_pipeline_option_builds_the_embedder_and_default_is_untouched(monkeypatch, model):
     assert _pipeline(monkeypatch, model)._fast_embedder is None
-    p = _pipeline(monkeypatch, model, fast_embeddings="fast-diar", fast_diar_window=3.04, fast_diar_step=2.0, soft_cannot_link=True)
-    assert p._fast_embedder.mode == "fast-diar" and p._fast_embedder.model is model
+    p = _pipeline(monkeypatch, model, fast_embeddings="fast-embedd", fast_embedd_window=3.04, fast_embedd_step=2.0, soft_cannot_link=True)
+    assert p._fast_embedder.mode == "fast-embedd" and p._fast_embedder.model is model
     assert (p._fast_embedder.window_s, p._fast_embedder.step_s) == (3.04, 2.0)
     assert p.default_parameters()["clustering"]["threshold"] == 0.72  # published hyper-parameters unchanged
 
 
 def test_pipeline_option_needs_the_simam_embedding(monkeypatch):
     with pytest.raises(ValueError, match="SimAM"):
-        _pipeline(monkeypatch, None, fast_embeddings="fast-diar")
+        _pipeline(monkeypatch, None, fast_embeddings="fast-embedd")

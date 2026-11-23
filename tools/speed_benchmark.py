@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Time and memory of one real ``SuplimeDiarization.apply`` call.
 
-    python tools/speed_benchmark.py meeting.wav --hours 1 --fast-embeddings fast-diar --soft-penalty
+    python tools/speed_benchmark.py meeting.wav --hours 1 --fast-embeddings fast-embedd --soft-penalty
 
 The recording is tiled end to end (and cut) to the requested length, so one short meeting is enough to
 measure a 4 h or 8 h input; speaker count and turn structure then repeat, which is not a real 8 h meeting.
@@ -83,7 +83,7 @@ def main():
     ap.add_argument("audio", help="any recording; tiled to the requested length")
     ap.add_argument("--hours", type=float, default=1.0)
     ap.add_argument("--model", default="rewayai/suplime-large", help="Hub repo with segmentation/ and embedding/ subfolders")
-    ap.add_argument("--fast-embeddings", choices=["none", "fast-diar"], default="none")
+    ap.add_argument("--fast-embeddings", choices=["none", "fast-embedd"], default="none")
     ap.add_argument("--soft-penalty", action="store_true")
     ap.add_argument("--threshold", type=float, default=0.72)
     ap.add_argument("--min-cluster-size", type=int, default=12)

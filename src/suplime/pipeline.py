@@ -85,15 +85,15 @@ class SuplimeDiarization(SpeakerDiarization):
     cannot_link_penalty, cannot_link_min_overlap : float, optional
         Penalty (in the units of ``clustering.threshold``) and overlap cut-off in seconds.
         Default to 0.2 and 0.1; only used when ``soft_cannot_link`` is set.
-    fast_embeddings : {None, "fast-diar"}, optional
+    fast_embeddings : {None, "fast-embedd"}, optional
         Opt-in speed-up of the embedding stage (see ``suplime.fast_embeddings``); needs the SimAM-ResNet
-        embedding model. ``"fast-diar"`` runs the heavy part of the embedding network once over the whole
+        embedding model. ``"fast-embedd"`` runs the heavy part of the embedding network once over the whole
         recording and pools every speaker from that shared feature map: much faster, but approximate, so
         the clustering threshold may need re-tuning, and the feature map grows with the recording (about
         0.43 GiB of device memory per hour of audio). ``None`` (default) is the published behaviour.
-    fast_diar_window, fast_diar_step : float, optional
-        ``"fast-diar"`` only: length and stride in seconds of the windows the recording is cut into
-        (``fast_diar_step`` a multiple of 0.08). Default to 2.08 and 1.04.
+    fast_embedd_window, fast_embedd_step : float, optional
+        ``"fast-embedd"`` only: length and stride in seconds of the windows the recording is cut into
+        (``fast_embedd_step`` a multiple of 0.08). Default to 2.08 and 1.04.
 
     Hyper-parameters (``instantiate``)
     ----------------------------------
@@ -117,8 +117,8 @@ class SuplimeDiarization(SpeakerDiarization):
         cannot_link_penalty: float = 0.2,
         cannot_link_min_overlap: float = 0.1,
         fast_embeddings: Optional[str] = None,
-        fast_diar_window: float = 2.08,
-        fast_diar_step: float = 1.04,
+        fast_embedd_window: float = 2.08,
+        fast_embedd_step: float = 1.04,
     ):
         # skip SpeakerDiarization.__init__ (it loads a PLDA unconditionally)
         super(SpeakerDiarization, self).__init__()
@@ -207,7 +207,7 @@ class SuplimeDiarization(SpeakerDiarization):
             if not isinstance(model, WeSpeakerSimAMResNet34):
                 raise ValueError("fast_embeddings needs the SimAM-ResNet34 embedding model of suplime")
             self._fast_embedder = FastEmbedder(
-                model, mode=fast_embeddings, window_s=fast_diar_window, step_s=fast_diar_step
+                model, mode=fast_embeddings, window_s=fast_embedd_window, step_s=fast_embedd_step
             )
 
     def get_embeddings(self, file, binary_segmentations, exclude_overlap=False, hook=None):
