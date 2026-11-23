@@ -247,11 +247,21 @@ class SoftCannotLinkClustering(AgglomerativeClustering):
         alone = seg.sum(axis=2, keepdims=True) == 1
         clean_frames = (seg * alone).sum(axis=1)  # (C, S)
         train = (clean_frames >= 0.2 * n_frames - 1e-9) & valid
-        if train.sum() < 2:
-            train = valid.copy()
         tc, ts = np.where(train)
         n = len(tc)
+
+        _, lo, hi = self.set_num_clusters(
+            n, num_clusters=num_clusters, min_clusters=min_clusters, max_clusters=max_clusters
+        )
+        if hi < 2:  # as pyannote: a single speaker (num_speakers=1, or fewer than 2 embeddings to train on)
+            centroids = (
+                embeddings[tc, ts].mean(axis=0, keepdims=True)
+                if n
+                else np.full((1, dim), np.nan, dtype=embeddings.dtype)
+            )
+            return np.zeros((n_chunks, n_slots), dtype=np.int64), np.ones((n_chunks, n_slots, 1)), centroids
         x = embeddings[tc, ts].astype(np.float64)
+        unit = x / np.linalg.norm(x, axis=-1, keepdims=True)  # unit-normalised, as pyannote does before linkage
 
         # cannot-link slot pairs (same window only), then the pairs between training embeddings
         overlap = np.matmul(seg.transpose(0, 2, 1), seg).astype(np.float64) * step  # seconds
@@ -266,31 +276,24 @@ class SoftCannotLinkClustering(AgglomerativeClustering):
         forb[a[keep], b[keep]] = True
         has_forb = bool(forb.any()) and self.penalty > 0
 
-        _, lo, hi = self.set_num_clusters(
-            n, num_clusters=num_clusters, min_clusters=min_clusters, max_clusters=max_clusters
-        )
         min_size = min(int(self.min_cluster_size), max(1, round(0.1 * n)))
         threshold = float(self.threshold)
 
         # ---- merging ----
-        if n == 1:
-            labels = np.zeros(1, dtype=np.int64)
+        if has_forb:
+            merger = _Merger(unit, forb, self.penalty)
+            merger.run(threshold)
+            labels = merger.labels()
         else:
-            unit = x / np.linalg.norm(x, axis=-1, keepdims=True)
-            if has_forb:
-                merger = _Merger(unit, forb, self.penalty)
-                merger.run(threshold)
-                labels = merger.labels()
-            else:
-                merger = None
-                dendrogram = linkage(unit, method="centroid", metric="euclidean")
-                labels = fcluster(dendrogram, threshold, criterion="distance") - 1
-            n_large = _n_large(labels, min_size)
-            target = lo if n_large < lo else (hi if n_large > hi else None)
-            if target is not None:
-                labels = self._towards_count(
-                    labels, target, min_size, threshold, merger, None if has_forb else dendrogram
-                )
+            merger = None
+            dendrogram = linkage(unit, method="centroid", metric="euclidean")
+            labels = fcluster(dendrogram, threshold, criterion="distance") - 1
+        n_large = _n_large(labels, min_size)
+        target = lo if n_large < lo else (hi if n_large > hi else None)
+        if target is not None:
+            labels = self._towards_count(
+                labels, target, min_size, threshold, merger, None if has_forb else dendrogram
+            )
 
         # ---- small clusters go to the closest large one, conflicts cost `penalty` ----
         labels = np.asarray(labels).astype(np.int64)
@@ -303,10 +306,10 @@ class SoftCannotLinkClustering(AgglomerativeClustering):
             else:  # one cluster would join every conflict: anchor on the biggest
                 large = np.array([ids[np.argmax(counts)]])
                 small = ids[ids != large[0]]
-        if len(small):
+        if len(small):  # on the unit-normalised embeddings, as pyannote
             dist = cdist(
-                np.vstack([x[labels == k].mean(axis=0) for k in large]),
-                np.vstack([x[labels == k].mean(axis=0) for k in small]),
+                np.vstack([unit[labels == k].mean(axis=0) for k in large]),
+                np.vstack([unit[labels == k].mean(axis=0) for k in small]),
                 metric=self.metric,
             )
             members = {k: list(np.flatnonzero(labels == k)) for k in large}
@@ -325,7 +328,9 @@ class SoftCannotLinkClustering(AgglomerativeClustering):
         centroids = np.vstack([x[labels == k].mean(axis=0) for k in range(labels.max() + 1)])
 
         # ---- every valid slot (also those left out of the merge) goes to a cluster ----
-        hard = -2 * np.ones((n_chunks, n_slots), dtype=np.int64)
+        # like pyannote, a slot without embedding (NaN) is left in cluster 0; the pipeline masks the
+        # inactive ones afterwards, and an active one keeps its speech as speaker 0
+        hard = np.zeros((n_chunks, n_slots), dtype=np.int64)
         ci, si = np.where(valid)
         dist = cdist(embeddings[ci, si], centroids, metric=self.metric)
         soft = np.full((n_chunks, n_slots, len(centroids)), np.nan)

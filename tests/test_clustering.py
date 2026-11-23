@@ -99,6 +99,28 @@ def test_window_assignment_is_joint_and_soft(penalty, joint):
     assert (hard[8, 1] == hard[4, 0]) == joint
 
 
+def _no_overlap_case(rng, n_windows, n_slots=3, dim=16):
+    """Embeddings with very different norms and segmentations in which slots never overlap, so the
+    penalty can never apply and the result has to be pyannote's."""
+    centers = rng.normal(size=(4, dim))
+    labels = rng.integers(0, 4, size=(n_windows, n_slots))
+    emb = centers[labels] + 0.8 * rng.normal(size=(n_windows, n_slots, dim))
+    emb *= rng.lognormal(0.0, 1.0, size=(n_windows, n_slots, 1))
+    seg = np.zeros((n_windows, F, n_slots))
+    for s in range(n_slots):
+        seg[:, 300 * s : 300 * (s + 1), s] = 1.0
+    return emb, SlidingWindowFeature(seg, SlidingWindow(start=0.0, duration=10.0, step=1.0))
+
+
+def _both(emb, segmentations, params, penalty=0.2, **call):
+    """(soft mode, pyannote) results on the same input."""
+    out = []
+    for clustering in (SoftCannotLinkClustering(penalty=penalty), AgglomerativeClustering()):
+        clustering.instantiate(params)
+        out.append(clustering(emb.copy(), segmentations=segmentations, frames=FRAMES, **call))
+    return out
+
+
 def test_zero_penalty_is_pyannote_agglomerative_clustering():
     rng = np.random.default_rng(0)
     centers = rng.normal(size=(3, 16))
@@ -121,6 +143,42 @@ def test_zero_penalty_is_pyannote_agglomerative_clustering():
     np.testing.assert_array_equal(a[:, :, None] == a[:, None, :], b[:, :, None] == b[:, None, :])
 
 
+@pytest.mark.parametrize("seed", range(40))
+def test_small_clusters_are_attached_like_pyannote_on_unnormalised_embeddings(seed):
+    # no overlap anywhere, so the result must be pyannote's: small clusters go to the large cluster whose
+    # mean of the L2-normalised embeddings is closest, not the mean of the raw ones
+    emb, seg = _no_overlap_case(np.random.default_rng(seed), n_windows=20)
+    params = {"method": "centroid", "min_cluster_size": 12, "threshold": 0.72}
+    ours, stock = _both(emb, seg, params)
+    np.testing.assert_array_equal(ours[0][:, :, None] == ours[0][:, None, :], stock[0][:, :, None] == stock[0][:, None, :])
+
+
+@pytest.mark.parametrize("call", [{"num_clusters": 1}, {"max_clusters": 1}])
+def test_a_single_speaker_skips_the_clustering_like_pyannote(call):
+    emb, seg = _no_overlap_case(np.random.default_rng(1), n_windows=20)
+    params = {"method": "centroid", "min_cluster_size": 12, "threshold": 0.72}
+    (hard, soft, centroids), (hard0, soft0, centroids0) = _both(emb, seg, params, **call)
+    np.testing.assert_array_equal(hard, hard0)
+    np.testing.assert_array_equal(soft, soft0)
+    np.testing.assert_allclose(centroids, centroids0, rtol=1e-5)
+
+
+def test_fewer_than_two_training_embeddings_is_a_single_speaker_like_pyannote():
+    # only one slot has enough speech on its own to train on; the others are valid but too short.
+    # pyannote then does no clustering, and there is no fallback that clusters the short ones
+    emb, seg = _no_overlap_case(np.random.default_rng(2), n_windows=10)
+    data = seg.data.copy()
+    data[:, :, :] = 0.0
+    data[:, 0:300, 0] = 1.0
+    data[1:, 0:300, 0] = 0.0
+    data[:, 300:350, 1] = 1.0  # 50 frames: below the 20 % of the window needed to train
+    seg = SlidingWindowFeature(data, seg.sliding_window)
+    params = {"method": "centroid", "min_cluster_size": 12, "threshold": 0.72}
+    ours, stock = _both(emb, seg, params)
+    assert (stock[0] == 0).all()
+    np.testing.assert_array_equal(ours[0], stock[0])
+
+
 @pytest.mark.parametrize("num_clusters", [1, 2])
 def test_speaker_count_is_respected(num_clusters):
     emb, activity = _two_speaker_windows(0.60, overlap_frames=100)
@@ -128,11 +186,21 @@ def test_speaker_count_is_respected(num_clusters):
     assert _n_speakers(hard) == num_clusters == len(centroids)
 
 
-def test_unused_slots_stay_unassigned():
+def test_slots_without_embedding_are_handled_like_pyannote():
+    # pyannote gives a slot without embedding (NaN) cluster 0 and no similarity; the pipeline masks
+    # inactive slots itself afterwards. Soft mode must not drop such speech.
     emb, activity = _two_speaker_windows(0.60, overlap_frames=100)
     emb = np.concatenate([emb, np.full((1, 2, 2), np.nan)])
     hard, soft, _ = _cluster(emb, activity + [[None, None]])
-    assert (hard[-1] == -2).all() and np.isnan(soft[-1]).all()
+    assert (hard[-1] == 0).all() and np.isnan(soft[-1]).all()
+
+
+def test_active_slot_whose_embedding_is_nan_goes_to_cluster_0_like_pyannote():
+    emb, seg = _no_overlap_case(np.random.default_rng(0), n_windows=40)
+    emb[3, 1] = np.nan  # active for 300 frames, but too short to embed
+    ours, stock = _both(emb, seg, {"method": "centroid", "min_cluster_size": 12, "threshold": 0.9})
+    assert (ours[0][3, 1], stock[0][3, 1]) == (0, 0)
+    np.testing.assert_array_equal(ours[0], stock[0])
 
 
 def test_only_centroid_linkage_is_supported():
