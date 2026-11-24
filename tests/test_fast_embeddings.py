@@ -109,6 +109,47 @@ def test_fast_embedd_audio_shorter_than_one_window(model):
     assert np.isfinite(out[0, 0]).all() and np.isnan(out[0, 1]).all()
 
 
+def _speechlike(seconds, seed=0):
+    """Noise whose spectrum and loudness change every 250 ms, so neighbouring trunk frames differ."""
+    rng = np.random.default_rng(seed)
+    parts = []
+    for _ in range(int(seconds / 0.25)):
+        n = int(0.25 * SR)
+        spec = np.fft.rfft(rng.standard_normal(n)) * np.exp(-np.arange(n // 2 + 1) / rng.uniform(50, 800))
+        x = np.fft.irfft(spec, n)
+        parts.append(x / (np.abs(x).max() + 1e-9) * rng.uniform(0.02, 0.5))
+    return np.concatenate(parts).astype(np.float32)
+
+
+@pytest.mark.parametrize("start", [1.0, 2.0, 3.0, 4.0])
+def test_fast_embedd_map_frames_line_up_with_the_stock_crop(model, start):
+    # the map frame picked for each frame of a crop must be the one that holds (nearly) the same features
+    y = _speechlike(14)
+    embedder = FastEmbedder(model, "fast-embedd", trunk_batch=4)
+    fmap, _ = embedder.file_map(y, SR)
+    fmap = fmap.float()
+    with torch.no_grad():
+        crop = torch.from_numpy(y[int(start * SR) : int((start + 5) * SR)])[None, None]
+        frames = model.resnet.forward_frames(model.compute_fbank(crop))[0]
+    frames = frames.reshape(-1, frames.shape[-1])
+    idx = embedder.frame_index(start, frames.shape[-1])
+
+    def mean_cosine(shift):
+        i = np.arange(8, frames.shape[-1] - 8)
+        return torch.nn.functional.cosine_similarity(frames[:, i], fmap[:, idx[i] + shift], dim=0).mean().item()
+
+    chosen, neighbours = mean_cosine(0), [mean_cosine(-1), mean_cosine(1)]
+    if start % 2 == 1:  # chunk grid on the map grid: the nearest frame is the right one
+        assert chosen > 0.97 and chosen > max(neighbours)
+    else:  # half a frame off: a tie between two frames, never a worse one
+        assert chosen > 0.94 and chosen >= min(neighbours)
+
+
+def test_fast_embedd_step_must_be_a_multiple_of_the_frame(model):
+    with pytest.raises(ValueError, match="multiple"):
+        FastEmbedder(model, "fast-embedd", window_s=2.0, step_s=1.0)
+
+
 def test_fast_embedd_without_chunks(model, case):
     audio, file, sw, _, _ = case
     out = FastEmbedder(model, "fast-embedd").embed(file, audio, np.zeros((0, 50, 3), np.float32), sw, 4000)

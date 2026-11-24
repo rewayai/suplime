@@ -47,10 +47,8 @@ import torch
 MODES = ("fast-embedd",)
 SAMPLE_RATE = 16000
 FRAME_S = 0.08  # one trunk output frame per 80 ms (10 ms fbank shift x time stride 8)
-# Centre time of trunk output frame 0, as used by fast-embedd. The model's own receptive-field
-# arithmetic puts it at 12 ms; the 35 ms difference is under half a frame and is kept as is so the
-# numbers measured for this mode stay valid.
-FRAME_T0 = 0.0475
+# Where each trunk output frame sits in time comes from the model itself (``receptive_field_center``): frame k
+# of a waveform is centred at ``model.receptive_field_center(0) / 16000 + k * FRAME_S`` seconds.
 MIN_FRAMES = 2  # fewest trunk frames a (chunk, speaker) row is pooled from in fast-embedd
 
 
@@ -79,7 +77,7 @@ class FastEmbedder:
     mode : {"fast-embedd"}
     window_s, step_s : float
         Trunk window and stride in seconds. ``step_s`` should be a multiple of 80 ms
-        (otherwise frames the windows do not cover copy their predecessor).
+        (checked).
     trunk_batch : int
         Windows per trunk forward.
     pool_rows : int
@@ -99,6 +97,8 @@ class FastEmbedder:
             raise ValueError(f"fast_embeddings must be one of {MODES}, got {mode!r}")
         if not 0 < step_s <= window_s:
             raise ValueError("fast-embedd step must be in (0, window]")
+        if abs(step_s / FRAME_S - round(step_s / FRAME_S)) > 1e-6:
+            raise ValueError(f"fast-embedd step must be a multiple of {FRAME_S} s, got {step_s}")
         self.model, self.mode = model, mode
         self.window_s, self.step_s = window_s, step_s
         self.trunk_batch, self.pool_rows = trunk_batch, pool_rows
@@ -115,6 +115,7 @@ class FastEmbedder:
             and hp.snip_edges
             and hp.fbank_centering_span is None
             and self.model.receptive_field_size(2) - self.model.receptive_field_size(1) == int(FRAME_S * SAMPLE_RATE)
+            and self.model.receptive_field_center(1) - self.model.receptive_field_center(0) == int(FRAME_S * SAMPLE_RATE)
         )
         if not ok:
             raise ValueError(
@@ -126,6 +127,32 @@ class FastEmbedder:
     @property
     def device(self) -> torch.device:
         return next(self.model.parameters()).device
+
+    @property
+    def frame_t0(self) -> float:
+        """Centre time (s) of the first trunk output frame of a waveform, from the model's own geometry."""
+        return self.model.receptive_field_center(0) / SAMPLE_RATE
+
+    def _map_offset(self) -> float:
+        """How far (in frames) the stitched map lags its nominal grid.
+
+        Map frame ``g`` is nominally centred at ``frame_t0 + g * FRAME_S``, but it holds the window frame whose true
+        centre is ``frame_t0 + (g - offset) * FRAME_S``: a window starts ``ctx`` before its kept middle part, and
+        ``ctx`` is not a whole number of frames (6.5 for the default 2.08 s windows). ``file_map`` stores window
+        frames this way and ``frame_index`` takes the offset back out.
+        """
+        ctx = int(round((self.window_s - self.step_s) / 2 * SAMPLE_RATE))
+        u = -ctx / (FRAME_S * SAMPLE_RATE)
+        return float(np.floor(u + 0.5 + 1e-6) - u)
+
+    def frame_index(self, start: float, n_local: int) -> np.ndarray:
+        """Map frame closest in time to each of the ``n_local`` trunk frames of a crop that starts at ``start`` seconds.
+
+        Local frame ``i`` is centred at ``start + frame_t0 + i * FRAME_S``. With a 1 s chunk step, the chunk grid
+        alternates between lining up with the map grid and sitting half a frame off it, so every other chunk is
+        up to 40 ms off (a tie, resolved towards the later frame).
+        """
+        return np.floor(start / FRAME_S + np.arange(n_local) + self._map_offset() + 0.5 + 1e-6).astype(int)
 
     @property
     def dimension(self) -> int:
@@ -161,6 +188,7 @@ class FastEmbedder:
         step = int(round(self.step_s * sr))
         ctx = int(round((self.window_s - self.step_s) / 2 * sr))
         ctx_s = ctx / sr
+        t0 = self.frame_t0
         starts = np.arange(0, len(y), step)
         n_valid = int(math.ceil(len(y) / sr / FRAME_S))
         n_tot = n_valid + int(self.window_s / FRAME_S) + 8
@@ -177,20 +205,19 @@ class FastEmbedder:
             if fmap is None:
                 fmap = torch.zeros(fr.shape[1], n_tot, dtype=torch.float16, device=fr.device)
                 filled = np.zeros(n_tot, bool)
-            tk = FRAME_T0 + FRAME_S * np.arange(fr.shape[-1])  # window-relative frame centres
+            tk = t0 + FRAME_S * np.arange(fr.shape[-1])  # window-relative frame centres
             keep = (tk >= ctx_s - 1e-9) & (tk < ctx_s + self.step_s - 1e-9)
             keep_t = torch.from_numpy(keep).to(fr.device)
+            kept = np.nonzero(keep)[0]
             for j, s in enumerate(part):
-                fi = np.clip(np.floor((s / sr - ctx_s + tk[keep]) / FRAME_S + 1e-6).astype(int), 0, n_tot - 1)
+                # window frame k is centred k frames after the window start (s - ctx): map position (s - ctx) / 80 ms + k
+                fi = np.clip(np.floor((s - ctx) / (FRAME_S * sr) + kept + 0.5 + 1e-6).astype(int), 0, n_tot - 1)
                 fmap[:, torch.from_numpy(fi).to(fr.device)] = fr[j][:, keep_t]
                 filled[fi] = True
         if fmap is None:
             return None, 0
-        gaps = np.nonzero(~filled[:n_valid])[0]  # step not a multiple of 80 ms: copy the previous frame
-        gaps = gaps[gaps > 0]
-        if len(gaps):
-            last_filled = np.maximum.accumulate(np.where(filled, np.arange(n_tot), 0))
-            fmap[:, torch.from_numpy(gaps).to(fmap.device)] = fmap[:, torch.from_numpy(last_filled[gaps]).to(fmap.device)]
+        if not filled[0]:  # nothing is centred before the first window frame: repeat the next one
+            fmap[:, 0] = fmap[:, 1]
         return fmap, n_valid
 
     def _rows(self, weights: np.ndarray, sw, n_valid: int):
@@ -199,13 +226,12 @@ class FastEmbedder:
         Mirrors stock: the segmentation weights are resampled to the trunk's frame rate with nearest
         indexing (``F.interpolate(mode="nearest")``), then offset by the chunk start. ``None``: too few frames."""
         n_chunks, n_seg, n_spk = weights.shape
-        n_local = int(round(sw.duration / FRAME_S))
+        n_local = self.model.num_frames(int(round(sw.duration * SAMPLE_RATE)))
         src = np.minimum((np.arange(n_local) * n_seg / n_local).astype(int), n_seg - 1)
         rows = []
         for c in range(n_chunks):
             start = sw.start + c * sw.step
-            # nearest global frame (centre FRAME_T0 + FRAME_S * k) of each chunk-local frame centre
-            k = np.rint((start + (np.arange(n_local) + 0.5) * FRAME_S - FRAME_T0) / FRAME_S).astype(int)
+            k = self.frame_index(start, n_local)  # map frame nearest in time to each chunk-local frame
             sel = weights[c][src] > 0  # (n_local, spk)
             for s in range(n_spk):
                 local = np.nonzero(sel[:, s])[0]

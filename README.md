@@ -111,11 +111,11 @@ the speaker. This option runs the trunk less often and pools each speaker from t
 | `fast_embeddings` | What runs | Embeddings | Extra memory |
 |---|---|---|---|
 | `None` (default) | the whole network for every (chunk, speaker slot) | published | none |
-| `"fast-embedd"` | the trunk once over the whole recording, in 2.08 s windows every 1.04 s; every speaker is pooled from the stitched feature map | approximate (mean cosine 0.92 to the default), so re-tune the threshold | about 0.43 GiB of GPU memory per hour of audio |
+| `"fast-embedd"` | the trunk once over the whole recording, in 2.08 s windows every 1.04 s; every speaker is pooled from the stitched feature map | approximate (mean cosine 0.93 to the default), so re-tune the threshold | about 0.43 GiB of GPU memory per hour of audio |
 
 ```python
 pipeline = SuplimeDiarization(fast_embeddings="fast-embedd")    # fastest; threshold 0.70 in the Results below
-pipeline = SuplimeDiarization(fast_embeddings="fast-embedd", soft_cannot_link=True)   # both; threshold 0.78
+pipeline = SuplimeDiarization(fast_embeddings="fast-embedd", soft_cannot_link=True)   # both; threshold 0.80
 ```
 
 `"fast-embedd"` needs this repository's SimAM-ResNet34 embedding and 16 kHz audio (the constructor raises
@@ -153,38 +153,40 @@ array U06, the array behind the published number.
 
 | Corpus (test) | Published SUPlime-L | Soft penalty | Fast-embedd | Fast-embedd + soft penalty |
 |---|--:|--:|--:|--:|
-| *clustering threshold* | *0.72* | *0.76* | *0.70* | *0.78* |
-| AISHELL-4 | 11.21 | 10.76 | 10.22 | 11.32 |
-| AliMeeting (far, ch1) | 14.55 | 13.83 | 14.81 | 13.68 |
-| AMI (IHM, Mix-Headset) | 11.91 | 11.74 | 11.84 | 11.66 |
-| AMI (SDM) | 14.85 | 14.82 | 14.89 | 15.07 |
-| AVA-AVD | 36.83 | 36.68 | 37.56 | 36.53 |
-| MSDWild (few.val) | 17.48 | 16.91 | 17.98 | 16.90 |
-| RAMC | 11.10 | 11.19 | 11.05 | 11.45 |
-| VoxConverse (v0.3) | 8.93 | 8.60 | 8.95 | 8.58 |
-| **macro average (8)** | 15.86 | **15.57** | 15.91 | 15.65 |
-| NOTSOFAR-1 (80-session split) | 22.70 | 22.91 | 23.87 | 22.55 |
-| ICSI | 22.77 | 22.64 | 22.40 | 22.53 |
-| CHiME-6 | 48.98 | 45.92 | 56.89 | 46.89 |
-| DiPCo | 30.92 | 30.58 | 31.51 | 31.37 |
-| **macro average (12)** | 21.02 | **20.55** | 21.83 | 20.71 |
+| *clustering threshold* | *0.72* | *0.76* | *0.70* | *0.80* |
+| AISHELL-4 | 11.21 | 10.76 | 10.28 | 12.52 |
+| AliMeeting (far, ch1) | 14.55 | 13.83 | 14.79 | 13.71 |
+| AMI (IHM, Mix-Headset) | 11.91 | 11.74 | 11.99 | 11.75 |
+| AMI (SDM) | 14.85 | 14.82 | 15.11 | 14.95 |
+| AVA-AVD | 36.83 | 36.73 | 37.58 | 36.07 |
+| MSDWild (few.val) | 17.48 | 16.90 | 18.11 | 16.61 |
+| RAMC | 11.10 | 11.19 | 11.12 | 11.48 |
+| VoxConverse (v0.3) | 8.93 | 8.60 | 8.97 | 8.57 |
+| **macro average (8)** | 15.86 | **15.57** | 16.00 | 15.71 |
+| NOTSOFAR-1 (80-session split) | 22.70 | 22.91 | 23.98 | 22.54 |
+| ICSI | 22.77 | 22.64 | 22.55 | 22.73 |
+| CHiME-6 | 48.98 | 45.69 | 56.85 | 46.10 |
+| DiPCo | 30.92 | 30.56 | 31.98 | 31.54 |
+| **macro average (12)** | 21.02 | **20.53** | 21.94 | 20.71 |
 
 The SUPlime-L column is the published one; the other columns were measured with this code and the
 published `suplime-large` weights, one run each, no confidence intervals against the published numbers
 (whose per-recording outputs we do not have).
 
-* **Penalty.** Below the published macro at both sizes. About half of the 12-corpus gain is CHiME-6, which
-  depends strongly on the threshold: at the published 0.72 the penalty gives 15.55 / 20.92 (8 / 12
-  corpora), at 0.70 15.74 / 21.31, so the 8-corpus macro improves at every threshold tried and the
+* **Soft penalty.** Below the published macro at both sizes. About half of the 12-corpus gain is CHiME-6, which
+  depends strongly on the threshold: at the published 0.72 the penalty gives 15.55 / 20.90 (8 / 12
+  corpora), at 0.70 15.74 / 21.30, so the 8-corpus macro improves at every threshold tried and the
   12-corpus macro only at 0.72 and above.
-* **Fast-embedd alone** stays within 0.05 of the published 8-corpus macro (15.91; 15.85 at 0.72). On 12
-  corpora it is worse (21.83 at its tuned 0.70, 21.27 at 0.72), almost entirely CHiME-6 on U06 (two
-  recordings, 56.89 against 48.98 published, and about 6 points between neighbouring thresholds); without
-  CHiME-6 the 11-corpus macro is 18.64 against 18.48 published.
-* **Fast-embedd with the penalty** is 0.21 (8 corpora) and 0.31 (12 corpora) below the published macro.
+* **Fast-embedd alone** is 0.14 above the published 8-corpus macro (16.00; 15.99 at 0.72). On 12
+  corpora it is worse (21.94 at its tuned 0.70, 21.25 at 0.72), almost entirely CHiME-6 on U06 (two
+  recordings, 56.85 against 48.98 published, and about 7 points between neighbouring thresholds); without
+  CHiME-6 the 11-corpus macro is 18.77 against 18.48 published.
+* **Fast-embedd with the soft penalty** is 0.15 (8 corpora) and 0.31 (12 corpora) below the published macro.
+  The 0.80 chosen on the development corpora is not the best on the test sets (at the published 0.72: 15.50 / 20.94).
   Against our own re-run of the unmodified pipeline (paired bootstrap over recordings, 95 % interval),
-  fast-embedd changes the 8-corpus macro by −0.04 [−0.27, +0.19] and the penalty-clustered one by +0.09
-  [−0.12, +0.33]: no measurable difference.
+  fast-embedd alone changes the 8-corpus macro by +0.04 [−0.18, +0.27] and the penalty-clustered one by +0.14
+  [−0.15, +0.46]: no measurable difference. On 12 corpora fast-embedd alone is measurably worse at its tuned
+  threshold (+0.57 [+0.06, +1.10], CHiME-6) but not at 0.72 (+0.09 [−0.07, +0.27]).
 
 SUPlime-L leads the 8-corpus benchmark at 15.86 macro DER — ahead of `precision-2`
 (16.06), the base model (16.21) and DiariZen-L-s80-v2 (17.38) — while across all 12 corpora
@@ -215,15 +217,15 @@ on the speaker embeddings. "Soft penalty" is `soft_cannot_link=True`, "Fast-embe
 
 | Mode | 1 h of audio: total time (embeddings) | 4 h of audio: total time (embeddings) |
 |---|--:|--:|
-| Published pipeline (default) | 137–143 s (104–108 s) | 553 s (408 s) |
-| Soft penalty | 136–164 s (103–129 s) | 545 s (404 s) |
-| Fast-embedd | 38–49 s (4–5 s) | 157 s (16 s) |
-| Fast-embedd + soft penalty | 38–40 s (4 s) | 157 s (16 s) |
+| Published pipeline (default) | 137–151 s (103–115 s) | 553 s (408 s) |
+| Soft penalty | 137–152 s (103–116 s) | 545 s (404 s) |
+| Fast-embedd | 39–40 s (4 s) | 157 s (16 s) |
+| Fast-embedd + soft penalty | 39–40 s (4 s) | 157–167 s (16–17 s) |
 
 Real-time factor (time divided by audio duration, lower is faster) at 4 h: 0.038 for the default, 0.011 for
-Fast-embedd. The 1 h cells show two runs as a range; the 4 h cells are one run. Repeated runs of the same cell
-differ by up to about 20 %, so differences smaller than that are noise (the soft penalty at 1 h took 136 s and
-164 s). The clustering stage took 0.5–0.7 s at 1 h and 9–10 s at 4 h in every mode, so the soft penalty adds no
+Fast-embedd. A range is two runs; a single number is one run. Repeated runs of the same cell
+differ by up to about 20 %, so differences smaller than that are noise (the default at 1 h took 137 s and
+151 s). The clustering stage took 0.5–0.6 s at 1 h and 9–11 s at 4 h in every mode, so the soft penalty adds no
 measurable time at these lengths.
 
 Peak memory of the process. **GPU memory** is on the graphics card: "PyTorch" is what PyTorch allocated at most,
@@ -232,10 +234,10 @@ computer memory of the process.
 
 | Mode | GPU memory (PyTorch / nvidia-smi), 1 h | GPU memory, 4 h | CPU RAM, 1 h | CPU RAM, 4 h |
 |---|--:|--:|--:|--:|
-| Published pipeline (default) | 8.3 / 10.8 GiB | 8.3 / 10.8 GiB | 3.0–4.0 GiB | 9.1 GiB |
-| Soft penalty | 8.3 / 10.8 GiB | 8.3 / 10.8 GiB | 3.0–3.2 GiB | 10.5 GiB |
-| Fast-embedd | 8.3 / 10.8 GiB | 8.3 / 10.8 GiB | 2.9–3.0 GiB | 11.0 GiB |
-| Fast-embedd + soft penalty | 8.3 / 10.8 GiB | 8.3 / 10.8 GiB | 3.4–3.9 GiB | 12.3 GiB |
+| Published pipeline (default) | 8.3 / 10.8 GiB | 8.3 / 10.8 GiB | 2.9–4.7 GiB | 9.1 GiB |
+| Soft penalty | 8.3 / 10.8 GiB | 8.3 / 10.8 GiB | 3.1 GiB | 10.5 GiB |
+| Fast-embedd | 8.3 / 10.8 GiB | 8.3 / 10.8 GiB | 3.5–3.8 GiB | 11.0 GiB |
+| Fast-embedd + soft penalty | 8.3 / 10.8 GiB | 8.3 / 10.8 GiB | 4.0–4.1 GiB | 11.5–12.3 GiB |
 
 * `"fast-embedd"` is about 3.5× faster end to end (4 h: 553 s → 157 s), and its embedding stage about 25×
   faster (408 s → 16 s). After it, the WavLM segmentation is about 80 % of the run, so further speed-ups
@@ -244,7 +246,7 @@ computer memory of the process.
   `"fast-embedd"` feature map is 0.43 GiB per hour of audio and stays below that peak at 4 h; longer inputs
   were not measured.
 * CPU RAM grows with the recording in every mode, and `"fast-embedd"` uses about 2 GiB more than the
-  default at 4 h (the 1 h figures vary by about 1 GiB between runs of the same cell). The clustering,
+  default at 4 h (the 1 h figures vary by up to 2 GiB between runs of the same cell). The clustering,
   with or without the penalty, is quadratic in the number of embeddings.
 
 ## Architecture
