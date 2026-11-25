@@ -298,3 +298,47 @@ def test_merger_matches_naive_centroid_linkage_with_penalty(penalty):
     want = _naive_merge_history(x, forb, penalty, 0.9)
     assert got == want
     assert len(got) > 10
+
+
+def _merger_input(n, seed, noise=0.25, dim=8, forb_rate=0.3):
+    rng = np.random.default_rng(seed)
+    centers = rng.normal(size=(4, dim))
+    x = centers[rng.integers(0, 4, n)] + noise * rng.normal(size=(n, dim))
+    x /= np.linalg.norm(x, axis=1, keepdims=True)
+    forb = np.zeros((n, n), bool)
+    for i in range(0, n - 1, 2):
+        if rng.random() < forb_rate:
+            forb[i, i + 1] = forb[i + 1, i] = True
+    return x, forb
+
+
+@pytest.mark.parametrize("seed", range(6))
+@pytest.mark.parametrize("noise", [0.1, 0.5])
+def test_merger_matches_naive_centroid_linkage_on_more_inputs(seed, noise):
+    # rows whose neighbour was merged away are only rescanned when they could be the next merge:
+    # the order of the merges must not change
+    from suplime.clustering import _Merger
+
+    x, forb = _merger_input(70, seed, noise)
+    merger = _Merger(x, forb, 0.2)
+    merger.run(0.9)
+    assert [(a, b) for a, b, _ in merger.history] == _naive_merge_history(x, forb, 0.2, 0.9)
+
+
+def test_merger_rescans_few_rows():
+    # once a big cluster has formed most rows point to it; rescanning all of them after every merge made the
+    # clustering cubic. Eager rescanning needs 6783 rescans on this input, lazy 1862.
+    from suplime.clustering import _Merger
+
+    class Counting(_Merger):
+        rescans = 0
+
+        def _refresh_row(self, k):
+            Counting.rescans += 1
+            super()._refresh_row(k)
+
+    x, forb = _merger_input(800, 3, noise=0.25, dim=16, forb_rate=0.2)
+    merger = Counting(x, forb, 0.2)
+    merger.run(0.72)
+    assert len(merger.history) > 700
+    assert Counting.rescans < 3 * len(x)

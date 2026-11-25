@@ -217,13 +217,13 @@ on the speaker embeddings. "Soft penalty" is `soft_cannot_link=True`, "Fast-embe
 
 | Mode | 1 h of audio: total time (embeddings) | 4 h of audio: total time (embeddings) |
 |---|--:|--:|
-| Published pipeline (default) | 137–151 s (103–115 s) | 553 s (408 s) |
-| Soft penalty | 137–152 s (103–116 s) | 545 s (404 s) |
-| Fast-embedd | 39–40 s (4 s) | 157 s (16 s) |
-| Fast-embedd + soft penalty | 39–40 s (4 s) | 157–167 s (16–17 s) |
+| Published pipeline (default) | 137–151 s (103–115 s) | 616–619 s (464–467 s) |
+| Soft penalty | 137–152 s (103–116 s) | 618 s (466 s) |
+| Fast-embedd | 39–40 s (4 s) | 167 s (17 s) |
+| Fast-embedd + soft penalty | 39–40 s (4 s) | 167–168 s (17 s) |
 
-Real-time factor (time divided by audio duration, lower is faster) at 4 h: 0.038 for the default, 0.011 for
-Fast-embedd. A range is two runs; a single number is one run. Repeated runs of the same cell
+Real-time factor (time divided by audio duration, lower is faster) at 4 h: 0.043 for the default, 0.012 for
+Fast-embedd. A range is the lowest and highest of two or three runs; a single number is one run. Repeated runs of the same cell
 differ by up to about 20 %, so differences smaller than that are noise (the default at 1 h took 137 s and
 151 s). The clustering stage took 0.5–0.6 s at 1 h and 9–11 s at 4 h in every mode, so the soft penalty adds no
 measurable time at these lengths.
@@ -234,20 +234,21 @@ computer memory of the process.
 
 | Mode | GPU memory (PyTorch / nvidia-smi), 1 h | GPU memory, 4 h | CPU RAM, 1 h | CPU RAM, 4 h |
 |---|--:|--:|--:|--:|
-| Published pipeline (default) | 8.3 / 10.8 GiB | 8.3 / 10.8 GiB | 2.9–4.7 GiB | 9.1 GiB |
-| Soft penalty | 8.3 / 10.8 GiB | 8.3 / 10.8 GiB | 3.1 GiB | 10.5 GiB |
+| Published pipeline (default) | 8.3 / 10.8 GiB | 8.3 / 10.8 GiB | 2.9–4.7 GiB | 5.7–11.9 GiB |
+| Soft penalty | 8.3 / 10.8 GiB | 8.3 / 10.8 GiB | 3.1–3.5 GiB | 11.8 GiB |
 | Fast-embedd | 8.3 / 10.8 GiB | 8.3 / 10.8 GiB | 3.5–3.8 GiB | 11.0 GiB |
-| Fast-embedd + soft penalty | 8.3 / 10.8 GiB | 8.3 / 10.8 GiB | 4.0–4.1 GiB | 11.5–12.3 GiB |
+| Fast-embedd + soft penalty | 8.3 / 10.8 GiB | 8.3 / 10.8 GiB | 4.0–4.4 GiB | 11.5–11.8 GiB |
 
-* `"fast-embedd"` is about 3.5× faster end to end (4 h: 553 s → 157 s), and its embedding stage about 25×
-  faster (408 s → 16 s). After it, the WavLM segmentation is about 80 % of the run, so further speed-ups
+* `"fast-embedd"` is about 3.7× faster end to end (4 h: 616 s → 167 s), and its embedding stage about 27×
+  faster (464 s → 17 s). After it, the WavLM segmentation is about 80 % of the run, so further speed-ups
   have to come from there.
 * GPU memory does not change in the measured range: the peak is set by the WavLM segmentation. The
   `"fast-embedd"` feature map is 0.43 GiB per hour of audio and stays below that peak at 4 h; longer inputs
   were not measured.
-* CPU RAM grows with the recording in every mode, and `"fast-embedd"` uses about 2 GiB more than the
-  default at 4 h (the 1 h figures vary by up to 2 GiB between runs of the same cell). The clustering,
-  with or without the penalty, is quadratic in the number of embeddings.
+* CPU RAM grows with the recording in every mode, to about 11–12 GiB at 4 h in most runs; the modes differ by
+  less than the run-to-run variation (the same cell varied by up to 2 GiB at 1 h, and from 5.7 to 11.9 GiB
+  at 4 h). The clustering, with or without
+  the penalty, is quadratic in the number of embeddings.
 
 ## Architecture
 

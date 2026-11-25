@@ -94,6 +94,11 @@ class _Merger:
     cluster to every other cluster follows from the old distances with the Lance-Williams update of
     centroid linkage (as in ``scipy.cluster.hierarchy.linkage``), so the centroids are never
     recomputed. Each row remembers its nearest neighbour, so a merge costs O(n) instead of O(n^2).
+
+    A row whose nearest neighbour was just merged away is not rescanned straight away: it keeps a lower
+    bound of its cheapest pair (``stale``) and is rescanned only if that bound makes it the next merge
+    candidate. Rescanning all such rows after every merge made the whole run cubic once a big cluster had
+    formed, because most rows then point to it.
     """
 
     def __init__(self, x: np.ndarray, forb: np.ndarray, penalty: float):
@@ -110,16 +115,21 @@ class _Merger:
         np.fill_diagonal(d, np.inf)
         self.d = d
         self.nn = d.argmin(axis=1)
-        self.nnv = d[np.arange(n), self.nn]
+        self.nnv = d[np.arange(n), self.nn]  # exact, or for a stale row a lower bound of its cheapest pair
+        self.stale = np.zeros(n, bool)
         self.history: list = []
 
     def _refresh_row(self, k):
         self.nn[k] = self.d[k].argmin()
         self.nnv[k] = self.d[k, self.nn[k]]
+        self.stale[k] = False
 
     def step(self, threshold: float) -> bool:
         """Merge the cheapest pair if its cost is within ``threshold``; False if none merged."""
         i = int(self.nnv.argmin())
+        while self.stale[i]:  # the bound is not exact: look at the row for real, then choose again
+            self._refresh_row(i)
+            i = int(self.nnv.argmin())
         cost = self.nnv[i]
         if not np.isfinite(cost) or cost > threshold:
             return False
@@ -143,16 +153,19 @@ class _Merger:
         self.d[b, :] = np.inf
         self.d[:, b] = np.inf
         self.nnv[b] = np.inf
+        self.stale[b] = False
         self.d[a, :] = row
         self.d[:, a] = row
         self._refresh_row(a)
-        stale = self.active & ((self.nn == a) | (self.nn == b))
-        stale[a] = False
-        closer = self.active & ~stale & (row < self.nnv)
+        # rows that pointed to a or b lose their neighbour: their cheapest pair is now at least
+        # min(old bound, new distance to a), because every other entry of the row is unchanged
+        lost = self.active & ~self.stale & ((self.nn == a) | (self.nn == b))
+        lost[a] = False
+        self.stale |= lost
+        np.minimum(self.nnv, row, out=self.nnv, where=self.stale)
+        closer = self.active & ~self.stale & (row < self.nnv)
         closer[a] = False
         self.nn[closer], self.nnv[closer] = a, row[closer]
-        for k in np.flatnonzero(stale):
-            self._refresh_row(k)
         self.history.append((a, b, float(cost)))
         return True
 
