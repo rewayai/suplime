@@ -209,7 +209,8 @@ and for NOTSOFAR-1 the DiariZen authors report 16.7 on a different session split
 
 Measured with `tools/speed_benchmark.py`: the real `SuplimeDiarization.apply` with `rewayai/suplime-large`
 (threshold 0.72, batch sizes 32 / 32), one fresh process per measurement after an untimed 60 s warm-up, on
-one machine (RTX 5090, 62 GB RAM, torch 2.14) with no other process on the GPU (the tool records this). The
+one machine (NVIDIA RTX 5090 32 GB, Intel Core Ultra 7 265KF with 20 cores, 62 GB RAM, torch 2.14) with no other
+process on the GPU (the tool records this). The
 input is the AMI IHM meeting IS1009a (14 min, 4 speakers) tiled end to end to 1 and 4 h, so it is an
 artificial recording. Time is the whole `apply` call on audio already in memory; the number in brackets is the part of it spent
 on the speaker embeddings. "Soft penalty" is `soft_cannot_link=True`, "Fast-embedd" is
